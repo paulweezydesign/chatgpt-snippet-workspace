@@ -8,16 +8,29 @@ interface Snippet {
   title: string;
   language: string;
   currentCode: string;
+  tags: string;
+  summary: string;
+  workspaceId: string;
   createdAt: string;
+  updatedAt: string;
 }
 
 export default function SnippetsPage() {
-  const [snippets] = useState<Snippet[]>([]);
+  const [snippets, setSnippets] = useState<Snippet[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // TODO: fetch snippets across all workspaces
-    setLoading(false);
+    fetch('/api/snippets')
+      .then((res) => res.json())
+      .then((data) => {
+        setSnippets(data);
+      })
+      .catch((err) => {
+        console.error('Failed to fetch snippets:', err);
+      })
+      .finally(() => {
+        setLoading(false);
+      });
   }, []);
 
   return (
@@ -41,8 +54,9 @@ export default function SnippetsPage() {
         </div>
 
         {loading ? (
-          <div className="text-center py-12">
+          <div className="text-center py-24">
             <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-neutral-400" />
+            <p className="mt-4 text-neutral-500 text-sm">Loading snippets…</p>
           </div>
         ) : snippets.length === 0 ? (
           <div className="text-center py-24">
@@ -79,14 +93,31 @@ export default function SnippetsPage() {
                     {snippet.language}
                   </span>
                 </div>
+                {snippet.summary && (
+                  <p className="text-xs text-neutral-400 mb-2">{snippet.summary}</p>
+                )}
                 <pre className="bg-neutral-950 p-3 rounded-lg overflow-hidden mb-2">
                   <code className="text-xs text-neutral-400 font-mono">
                     {snippet.currentCode.split('\n').slice(0, 3).join('\n')}
                   </code>
                 </pre>
-                <p className="text-xs text-neutral-500">
-                  {new Date(snippet.createdAt).toLocaleDateString()}
-                </p>
+                <div className="flex items-center justify-between">
+                  <p className="text-xs text-neutral-500">
+                    {new Date(snippet.createdAt).toLocaleDateString()}
+                  </p>
+                  {snippet.tags && (
+                    <div className="flex gap-1">
+                      {snippet.tags.split(',').filter(Boolean).map((tag) => (
+                        <span
+                          key={tag}
+                          className="px-1.5 py-0.5 bg-neutral-800 text-neutral-500 text-[10px] rounded"
+                        >
+                          {tag.trim()}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             ))}
           </div>
