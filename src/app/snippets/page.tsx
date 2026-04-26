@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
 
 interface Snippet {
@@ -28,6 +28,96 @@ interface FolderTree extends Folder {
   snippets: Snippet[];
 }
 
+/* ── Inline editable name ────────────────────────────────── */
+function InlineName({
+  value,
+  onSave,
+  className,
+}: {
+  value: string;
+  onSave: (v: string) => void;
+  className?: string;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => { setDraft(value); }, [value]);
+  useEffect(() => { if (editing) inputRef.current?.select(); }, [editing]);
+
+  if (!editing) {
+    return (
+      <span
+        className={`cursor-pointer hover:underline decoration-neutral-600 underline-offset-2 ${className ?? ''}`}
+        onDoubleClick={() => setEditing(true)}
+        title="Double-click to rename"
+      >
+        {value}
+      </span>
+    );
+  }
+
+  function commit() {
+    const trimmed = draft.trim();
+    if (trimmed && trimmed !== value) onSave(trimmed);
+    setEditing(false);
+  }
+
+  return (
+    <input
+      ref={inputRef}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+        if (e.key === 'Escape') { setDraft(value); setEditing(false); }
+      }}
+      className="bg-transparent border-b border-blue-500 text-xs font-medium focus:outline-none min-w-0 w-full"
+    />
+  );
+}
+
+/* ── Confirm delete modal ────────────────────────────────── */
+function ConfirmModal({
+  title,
+  message,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  message: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onCancel}>
+      <div
+        className="bg-neutral-900 border border-neutral-700 rounded-lg p-5 max-w-sm w-full mx-4 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h3 className="text-sm font-semibold mb-2">{title}</h3>
+        <p className="text-xs text-neutral-400 mb-4">{message}</p>
+        <div className="flex justify-end gap-2">
+          <button
+            onClick={onCancel}
+            className="px-3 py-1.5 text-xs text-neutral-400 hover:text-neutral-200 rounded-md transition-colors"
+          >
+            Cancel
+          </button>
+          <button
+            onClick={onConfirm}
+            className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs rounded-md transition-colors"
+          >
+            Delete
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ── Main page ───────────────────────────────────────────── */
 export default function SnippetsPage() {
   const [allSnippets, setAllSnippets] = useState<Snippet[]>([]);
   const [allFolders, setAllFolders] = useState<Folder[]>([]);
@@ -38,6 +128,11 @@ export default function SnippetsPage() {
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState<{
+    type: 'folder' | 'snippet';
+    id: string;
+    name: string;
+  } | null>(null);
 
   const fetchData = useCallback(async () => {
     try {
@@ -93,14 +188,42 @@ export default function SnippetsPage() {
     await fetch('/api/folders', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: newFolderName.trim(),
-        parentId: newFolderParent,
-      }),
+      body: JSON.stringify({ name: newFolderName.trim(), parentId: newFolderParent }),
     });
     setNewFolderName('');
     setShowNewFolder(false);
     setNewFolderParent(null);
+    fetchData();
+  }
+
+  async function renameFolder(folderId: string, name: string) {
+    await fetch(`/api/folders/${folderId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    fetchData();
+  }
+
+  async function deleteFolder(folderId: string) {
+    await fetch(`/api/folders/${folderId}`, { method: 'DELETE' });
+    fetchData();
+  }
+
+  async function renameSnippet(snippetId: string, title: string) {
+    await fetch('/api/snippets', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ snippetId, title }),
+    });
+    // Update selectedSnippet inline so the detail panel refreshes
+    setSelectedSnippet((prev) => prev && prev.id === snippetId ? { ...prev, title } : prev);
+    fetchData();
+  }
+
+  async function deleteSnippet(snippetId: string) {
+    await fetch(`/api/snippets?id=${snippetId}`, { method: 'DELETE' });
+    if (selectedSnippet?.id === snippetId) setSelectedSnippet(null);
     fetchData();
   }
 
@@ -110,7 +233,15 @@ export default function SnippetsPage() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ snippetId, folderId }),
     });
+    setSelectedSnippet((prev) => prev && prev.id === snippetId ? { ...prev, folderId } : prev);
     fetchData();
+  }
+
+  async function handleConfirmDelete() {
+    if (!confirmDelete) return;
+    if (confirmDelete.type === 'folder') await deleteFolder(confirmDelete.id);
+    else await deleteSnippet(confirmDelete.id);
+    setConfirmDelete(null);
   }
 
   const filtered = search.trim()
@@ -128,27 +259,36 @@ export default function SnippetsPage() {
     return folder.snippets.length + folder.children.reduce((acc, c) => acc + countFolder(c), 0);
   }
 
+  /* ── Sidebar: folder row ─────────────────────────────────── */
   function renderFolder(folder: FolderTree, depth: number) {
     const isOpen = expandedFolders.has(folder.id);
     const count = countFolder(folder);
     return (
       <div key={folder.id}>
-        <button
-          onClick={() => toggleFolder(folder.id)}
-          className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-neutral-800/50 transition-colors text-left group"
+        <div
+          className="flex items-center gap-1.5 px-2 py-1.5 rounded-md hover:bg-neutral-800/50 transition-colors group"
           style={{ paddingLeft: 8 + depth * 14 }}
         >
-          <svg
-            className={`w-3 h-3 text-neutral-500 transition-transform flex-shrink-0 ${isOpen ? 'rotate-90' : ''}`}
-            fill="none" stroke="currentColor" viewBox="0 0 24 24"
-          >
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-          </svg>
+          <button onClick={() => toggleFolder(folder.id)} className="flex-shrink-0">
+            <svg
+              className={`w-3 h-3 text-neutral-500 transition-transform ${isOpen ? 'rotate-90' : ''}`}
+              fill="none" stroke="currentColor" viewBox="0 0 24 24"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
+            </svg>
+          </button>
           <svg className="w-3.5 h-3.5 text-yellow-500/70 flex-shrink-0" fill="currentColor" viewBox="0 0 24 24">
             <path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
           </svg>
-          <span className="text-xs font-medium flex-1 truncate">{folder.name}</span>
+          <div className="flex-1 min-w-0">
+            <InlineName
+              value={folder.name}
+              onSave={(name) => renameFolder(folder.id, name)}
+              className="text-xs font-medium truncate block"
+            />
+          </div>
           <span className="text-[10px] text-neutral-600 flex-shrink-0">{count}</span>
+          {/* Hover actions */}
           <button
             onClick={(e) => {
               e.stopPropagation();
@@ -160,7 +300,17 @@ export default function SnippetsPage() {
           >
             +
           </button>
-        </button>
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              setConfirmDelete({ type: 'folder', id: folder.id, name: folder.name });
+            }}
+            className="opacity-0 group-hover:opacity-100 text-[10px] text-red-400/70 hover:text-red-400 px-0.5 flex-shrink-0"
+            title="Delete folder"
+          >
+            ✕
+          </button>
+        </div>
         {isOpen && (
           <div>
             {folder.children.map((c) => renderFolder(c, depth + 1))}
@@ -176,18 +326,19 @@ export default function SnippetsPage() {
     );
   }
 
+  /* ── Sidebar: snippet row ────────────────────────────────── */
   function renderSnippetRow(snippet: Snippet, depth: number = 0) {
     const isSelected = selectedSnippet?.id === snippet.id;
     return (
-      <button
+      <div
         key={snippet.id}
-        onClick={() => setSelectedSnippet(snippet)}
-        className={`w-full text-left flex items-center gap-1.5 px-2 py-1.5 rounded-md transition-colors ${
+        className={`flex items-center gap-1.5 px-2 py-1.5 rounded-md transition-colors group cursor-pointer ${
           isSelected
             ? 'bg-blue-600/20 text-blue-300'
             : 'hover:bg-neutral-800/50 text-neutral-300'
         }`}
         style={{ paddingLeft: 8 + depth * 14 + 18 }}
+        onClick={() => setSelectedSnippet(snippet)}
       >
         <svg className="w-3.5 h-3.5 text-neutral-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
@@ -196,12 +347,36 @@ export default function SnippetsPage() {
         <span className="px-1 py-0.5 bg-neutral-800/70 text-neutral-500 text-[9px] rounded flex-shrink-0">
           {snippet.language}
         </span>
-      </button>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            setConfirmDelete({ type: 'snippet', id: snippet.id, name: snippet.title });
+          }}
+          className="opacity-0 group-hover:opacity-100 text-[10px] text-red-400/70 hover:text-red-400 px-0.5 flex-shrink-0"
+          title="Delete snippet"
+        >
+          ✕
+        </button>
+      </div>
     );
   }
 
   return (
     <div className="h-screen flex flex-col bg-neutral-950">
+      {/* Confirm modal */}
+      {confirmDelete && (
+        <ConfirmModal
+          title={`Delete ${confirmDelete.type}?`}
+          message={
+            confirmDelete.type === 'folder'
+              ? `Delete folder "${confirmDelete.name}"? Snippets inside will be moved to root.`
+              : `Permanently delete snippet "${confirmDelete.name}"?`
+          }
+          onConfirm={handleConfirmDelete}
+          onCancel={() => setConfirmDelete(null)}
+        />
+      )}
+
       {/* Top bar */}
       <div className="flex items-center justify-between px-4 py-2 border-b border-neutral-800 bg-neutral-900/50 flex-shrink-0">
         <h1 className="text-sm font-semibold">Snippets</h1>
@@ -302,8 +477,12 @@ export default function SnippetsPage() {
               {/* Header */}
               <div className="flex items-start justify-between mb-4">
                 <div className="flex-1 min-w-0">
-                  <h2 className="text-lg font-semibold truncate">{selectedSnippet.title}</h2>
-                  <div className="flex items-center gap-2 mt-1">
+                  <InlineName
+                    value={selectedSnippet.title}
+                    onSave={(title) => renameSnippet(selectedSnippet.id, title)}
+                    className="text-lg font-semibold truncate block"
+                  />
+                  <div className="flex items-center gap-2 mt-1 flex-wrap">
                     <span className="px-1.5 py-0.5 bg-neutral-800 text-neutral-400 text-[10px] rounded">
                       {selectedSnippet.language}
                     </span>
@@ -320,12 +499,20 @@ export default function SnippetsPage() {
                     <p className="text-xs text-neutral-400 mt-2">{selectedSnippet.summary}</p>
                   )}
                 </div>
-                <Link
-                  href={`/workspace/${selectedSnippet.workspaceId}?snippet=${selectedSnippet.id}`}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs rounded-md transition-colors flex-shrink-0 ml-4"
-                >
-                  Open in Workspace
-                </Link>
+                <div className="flex items-center gap-2 flex-shrink-0 ml-4">
+                  <button
+                    onClick={() => setConfirmDelete({ type: 'snippet', id: selectedSnippet.id, name: selectedSnippet.title })}
+                    className="px-3 py-1.5 border border-red-800/50 hover:border-red-700 hover:bg-red-900/30 text-red-400 text-xs rounded-md transition-colors"
+                  >
+                    Delete
+                  </button>
+                  <Link
+                    href={`/workspace/${selectedSnippet.workspaceId}?snippet=${selectedSnippet.id}`}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs rounded-md transition-colors"
+                  >
+                    Open in Workspace
+                  </Link>
+                </div>
               </div>
 
               {/* Code */}
@@ -334,7 +521,7 @@ export default function SnippetsPage() {
               </pre>
 
               {/* Move to folder */}
-              <div className="mt-4 flex items-center gap-2 text-xs">
+              <div className="mt-4 flex items-center gap-2 text-xs flex-wrap">
                 <span className="text-neutral-500">Move to:</span>
                 <button
                   onClick={() => moveToFolder(selectedSnippet.id, null)}
@@ -368,6 +555,7 @@ export default function SnippetsPage() {
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1} d="M10 20l4-16m4 4l4 4-4 4M6 16l-4-4 4-4" />
                 </svg>
                 <p className="text-sm">Select a snippet to view</p>
+                <p className="text-[10px] text-neutral-700 mt-1">Double-click names to rename</p>
               </div>
             </div>
           )}

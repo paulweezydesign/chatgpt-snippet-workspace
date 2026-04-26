@@ -32,24 +32,45 @@ export async function GET(request: NextRequest) {
   return NextResponse.json(snippets);
 }
 
-const moveSnippetSchema = z.object({
+const patchSnippetSchema = z.object({
   snippetId: z.string(),
-  folderId: z.string().nullable(),
+  folderId: z.string().nullable().optional(),
+  title: z.string().min(1).max(200).optional(),
 });
 
 export async function PATCH(request: NextRequest) {
   try {
     const body = await request.json();
-    const validated = moveSnippetSchema.parse(body);
+    const validated = patchSnippetSchema.parse(body);
+    const data: Record<string, unknown> = {};
+    if (validated.folderId !== undefined) data.folderId = validated.folderId;
+    if (validated.title !== undefined) data.title = validated.title;
     const snippet = await db.artifact.update({
       where: { id: validated.snippetId },
-      data: { folderId: validated.folderId },
+      data,
     });
     return NextResponse.json(snippet);
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: error.issues }, { status: 400 });
     }
-    return NextResponse.json({ error: 'Failed to move snippet' }, { status: 400 });
+    return NextResponse.json({ error: 'Failed to update snippet' }, { status: 400 });
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const { searchParams } = new URL(request.url);
+    const snippetId = searchParams.get('id');
+    if (!snippetId) {
+      return NextResponse.json({ error: 'Missing id' }, { status: 400 });
+    }
+    // Delete associated records first
+    await db.run.deleteMany({ where: { artifactId: snippetId } });
+    await db.artifactVersion.deleteMany({ where: { artifactId: snippetId } });
+    await db.artifact.delete({ where: { id: snippetId } });
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    return NextResponse.json({ error: 'Failed to delete snippet' }, { status: 400 });
   }
 }
