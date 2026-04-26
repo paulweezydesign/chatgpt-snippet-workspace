@@ -48,6 +48,8 @@ model Artifact {
   summary     String            @default("")
   sourceMessageId String?
   currentCode String            @default("")
+  folderId    String?
+  folder      Folder?           @relation(fields: [folderId], references: [id])
   versions    ArtifactVersion[]
   runs        Run[]
   createdAt   DateTime          @default(now())
@@ -80,6 +82,17 @@ model Run {
   status           String          @default("queued") // queued | running | success | failed
   durationMs       Int?
   createdAt        DateTime        @default(now())
+}
+
+model Folder {
+  id        String   @id @default(uuid())
+  name      String
+  parentId  String?
+  parent    Folder?  @relation("FolderTree", fields: [parentId], references: [id])
+  children  Folder[] @relation("FolderTree")
+  artifacts Artifact[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model Snapshot {

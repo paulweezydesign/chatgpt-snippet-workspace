@@ -95,6 +95,23 @@ export function WorkspaceShell({ workspaceId }: WorkspaceShellProps) {
       .then((r) => r.json())
       .then((data) => { if (Array.isArray(data)) setSnippets(data); })
       .catch(() => {});
+
+    // Check for ?snippet= query param to auto-load a snippet
+    const params = new URLSearchParams(window.location.search);
+    const snippetId = params.get('snippet');
+    if (snippetId) {
+      fetch(`/api/artifacts/${snippetId}`)
+        .then((r) => r.json())
+        .then((data) => {
+          if (data?.currentCode) {
+            setEditorContent(data.currentCode);
+            setEditorLanguage(data.language || 'typescript');
+            const ext = data.language === 'javascript' ? 'js' : data.language === 'python' ? 'py' : 'ts';
+            setEditorFilename(`${data.title || 'snippet'}.${ext}`);
+          }
+        })
+        .catch(() => {});
+    }
   }, [workspaceId]);
 
   useEffect(() => {
