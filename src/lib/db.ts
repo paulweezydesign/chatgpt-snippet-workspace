@@ -1,17 +1,45 @@
-import { PrismaClient } from '@prisma/client';
-import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
-import path from 'path';
+import { MongoClient, Db, ObjectId, type Collection, type WithId, type Document } from 'mongodb';
 
-const globalForPrisma = globalThis as unknown as {
-  prisma: PrismaClient | undefined;
+const MONGO_URL = process.env.DATABASE_URL!;
+const DB_NAME = 'snippet-workspace';
+
+const globalForMongo = globalThis as unknown as {
+  _mongoClient: MongoClient | undefined;
 };
 
-function createClient() {
-  const dbPath = process.env.DATABASE_PATH ?? path.join(process.cwd(), 'dev.db');
-  const adapter = new PrismaBetterSqlite3({ url: dbPath });
-  return new PrismaClient({ adapter });
+function getClient(): MongoClient {
+  if (!globalForMongo._mongoClient) {
+    globalForMongo._mongoClient = new MongoClient(MONGO_URL);
+  }
+  return globalForMongo._mongoClient;
 }
 
-export const db = globalForPrisma.prisma ?? createClient();
+export const client = getClient();
+export const mongodb: Db = client.db(DB_NAME);
 
-if (process.env.NODE_ENV !== 'production') globalForPrisma.prisma = db;
+// Typed collections
+export const users = () => mongodb.collection('user');
+export const sessions = () => mongodb.collection('session');
+export const accounts = () => mongodb.collection('account');
+export const verifications = () => mongodb.collection('verification');
+export const workspaces = () => mongodb.collection('workspace');
+export const chats = () => mongodb.collection('chat');
+export const messages = () => mongodb.collection('message');
+export const artifacts = () => mongodb.collection('artifact');
+export const artifactVersions = () => mongodb.collection('artifactVersion');
+export const runs = () => mongodb.collection('run');
+export const folders = () => mongodb.collection('folder');
+export const snapshots = () => mongodb.collection('snapshot');
+
+// Helper to create ObjectId
+export { ObjectId };
+
+// Helper to serialize mongo docs (convert _id to id string)
+export function serialize<T extends Document>(doc: WithId<T>): T & { id: string } {
+  const { _id, ...rest } = doc;
+  return { id: _id.toHexString(), ...rest } as unknown as T & { id: string };
+}
+
+export function serializeMany<T extends Document>(docs: WithId<T>[]): (T & { id: string })[] {
+  return docs.map(serialize);
+}

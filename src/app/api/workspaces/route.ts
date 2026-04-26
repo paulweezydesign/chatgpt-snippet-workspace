@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createWorkspace, listWorkspaces } from '@/lib/domain/workspaces';
+import { getSession } from '@/lib/auth-server';
 
 const createWorkspaceSchema = z.object({
   name: z.string().min(1).max(120),
@@ -14,15 +15,20 @@ const createWorkspaceSchema = z.object({
 });
 
 export async function GET() {
-  const workspaces = await listWorkspaces();
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const workspaces = await listWorkspaces(session.user.id);
   return NextResponse.json(workspaces, { status: 200 });
 }
 
 export async function POST(request: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   try {
     const body = await request.json();
     const validated = createWorkspaceSchema.parse(body);
     const workspace = await createWorkspace(
+      session.user.id,
       validated.name,
       validated.projectContext ?? null,
     );

@@ -5,6 +5,8 @@ import {
   createFileArtifact,
   listArtifacts,
 } from '@/lib/domain/artifacts';
+import { getSession } from '@/lib/auth-server';
+import { getWorkspace } from '@/lib/domain/workspaces';
 
 const createArtifactSchema = z.object({
   type: z.enum(['snippet', 'file']),
@@ -20,7 +22,11 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { workspaceId } = await params;
+  const ws = await getWorkspace(workspaceId, session.user.id);
+  if (!ws) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   const { searchParams } = new URL(request.url);
   const type = searchParams.get('type') ?? undefined;
   const artifacts = await listArtifacts(workspaceId, { type });
@@ -32,7 +38,11 @@ export async function POST(
   { params }: { params: Promise<{ workspaceId: string }> },
 ) {
   try {
+    const session = await getSession();
+    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     const { workspaceId } = await params;
+    const ws = await getWorkspace(workspaceId, session.user.id);
+    if (!ws) return NextResponse.json({ error: 'Not found' }, { status: 404 });
     const body = await request.json();
     const validated = createArtifactSchema.parse(body);
 

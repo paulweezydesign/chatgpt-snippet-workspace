@@ -1,35 +1,38 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { db } from '@/lib/db';
+import { artifacts, artifactVersions, runs, workspaces, ObjectId, serialize, serializeMany } from '@/lib/db';
+import { getSession } from '@/lib/auth-server';
 
 export async function GET(request: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
   const { searchParams } = new URL(request.url);
   const folderId = searchParams.get('folderId');
 
-  const snippets = await db.artifact.findMany({
-    where: {
-      type: 'snippet',
-      ...(folderId === 'null' || folderId === ''
-        ? { folderId: null }
-        : folderId
-          ? { folderId }
-          : {}),
-    },
-    orderBy: { updatedAt: 'desc' },
-    select: {
-      id: true,
-      title: true,
-      language: true,
-      currentCode: true,
-      tags: true,
-      summary: true,
-      workspaceId: true,
-      folderId: true,
-      createdAt: true,
-      updatedAt: true,
-    },
-  });
-  return NextResponse.json(snippets);
+  // Get user's workspace IDs
+  const userWorkspaces = await workspaces()
+    .find({ userId: new ObjectId(session.user.id) })
+    .project({ _id: 1 })
+    .toArray();
+  const wsIds = userWorkspaces.map((w) => w._id.toHexString());
+
+  const filter: Record<string, unknown> = {
+    type: 'snippet',
+    workspaceId: { $in: wsIds },
+  };
+  if (folderId === 'null' || folderId === '') {
+    filter.folderId = null;
+  } else if (folderId) {
+    filter.folderId = folderId;
+  }
+
+  const docs = await artifacts()
+    .find(filter)
+    .sort({ updatedAt: -1 })
+    .toArray();
+
+  return NextResponse.json(serializeMany(docs));
 }
 
 const patchSnippetSchema = z.object({
@@ -39,17 +42,21 @@ const patchSnippetSchema = z.object({
 });
 
 export async function PATCH(request: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   try {
     const body = await request.json();
     const validated = patchSnippetSchema.parse(body);
-    const data: Record<string, unknown> = {};
-    if (validated.folderId !== undefined) data.folderId = validated.folderId;
-    if (validated.title !== undefined) data.title = validated.title;
-    const snippet = await db.artifact.update({
-      where: { id: validated.snippetId },
-      data,
-    });
-    return NextResponse.json(snippet);
+    let oid: ObjectId;
+    try { oid = new ObjectId(validated.snippetId); } catch { return NextResponse.json({ error: 'Invalid ID' }, { status: 400 }); }
+
+    const update: Record<string, unknown> = { updatedAt: new Date() };
+    if (validated.folderId !== undefined) update.folderId = validated.folderId;
+    if (validated.title !== undefined) update.title = validated.title;
+
+    await artifacts().updateOne({ _id: oid }, { $set: update });
+    const updated = await artifacts().findOne({ _id: oid });
+    return NextResponse.json(updated ? serialize(updated) : null);
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: error.issues }, { status: 400 });
@@ -59,18 +66,22 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   try {
     const { searchParams } = new URL(request.url);
     const snippetId = searchParams.get('id');
     if (!snippetId) {
       return NextResponse.json({ error: 'Missing id' }, { status: 400 });
     }
-    // Delete associated records first
-    await db.run.deleteMany({ where: { artifactId: snippetId } });
-    await db.artifactVersion.deleteMany({ where: { artifactId: snippetId } });
-    await db.artifact.delete({ where: { id: snippetId } });
+    let oid: ObjectId;
+    try { oid = new ObjectId(snippetId); } catch { return NextResponse.json({ error: 'Invalid ID' }, { status: 400 }); }
+
+    await runs().deleteMany({ artifactId: snippetId });
+    await artifactVersions().deleteMany({ artifactId: snippetId });
+    await artifacts().deleteOne({ _id: oid });
     return NextResponse.json({ ok: true });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ error: 'Failed to delete snippet' }, { status: 400 });
   }
 }

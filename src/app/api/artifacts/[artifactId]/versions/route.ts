@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getVersionHistory, applyTrackedChange } from '@/lib/domain/versions';
+import { getSession } from '@/lib/auth-server';
 
 const applyChangeSchema = z.object({
   code: z.string(),
@@ -12,6 +13,8 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ artifactId: string }> },
 ) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { artifactId } = await params;
   const versions = await getVersionHistory(artifactId);
   return NextResponse.json(versions, { status: 200 });

@@ -1,4 +1,4 @@
-import { db } from '@/lib/db';
+import { runs, ObjectId, serialize, serializeMany } from '@/lib/db';
 
 export async function buildQueuedRun(
   artifactId: string,
@@ -8,15 +8,20 @@ export async function buildQueuedRun(
     command: string;
   },
 ) {
-  return db.run.create({
-    data: {
-      artifactId,
-      artifactVersionId,
-      language: data.language,
-      command: data.command,
-      status: 'queued',
-    },
-  });
+  const doc = {
+    artifactId,
+    artifactVersionId,
+    language: data.language,
+    command: data.command,
+    stdout: '',
+    stderr: '',
+    exitCode: null as number | null,
+    status: 'queued',
+    durationMs: null as number | null,
+    createdAt: new Date(),
+  };
+  const result = await runs().insertOne(doc);
+  return { id: result.insertedId.toHexString(), ...doc };
 }
 
 export async function completeRun(
@@ -29,21 +34,22 @@ export async function completeRun(
     durationMs: number;
   },
 ) {
-  return db.run.update({
-    where: { id: runId },
-    data: {
-      stdout: data.stdout,
-      stderr: data.stderr,
-      exitCode: data.exitCode,
-      status: data.status,
-      durationMs: data.durationMs,
-    },
-  });
+  let oid: ObjectId;
+  try { oid = new ObjectId(runId); } catch { throw new Error('Invalid run ID'); }
+
+  await runs().updateOne(
+    { _id: oid },
+    { $set: data },
+  );
+
+  const updated = await runs().findOne({ _id: oid });
+  return updated ? serialize(updated) : null;
 }
 
 export async function listRuns(artifactId: string) {
-  return db.run.findMany({
-    where: { artifactId },
-    orderBy: { createdAt: 'desc' },
-  });
+  const docs = await runs()
+    .find({ artifactId })
+    .sort({ createdAt: -1 })
+    .toArray();
+  return serializeMany(docs);
 }

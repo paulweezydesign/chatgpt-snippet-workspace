@@ -1,7 +1,8 @@
-import { db } from '@/lib/db';
+import { workspaces, artifacts, ObjectId, serialize, serializeMany } from '@/lib/db';
 import { normalizeProjectContext } from '@/lib/domain/project-context';
 
 export async function createWorkspace(
+  userId: string,
   name: string,
   projectContext?: { label: string; rootPath: string } | null,
 ) {
@@ -9,46 +10,47 @@ export async function createWorkspace(
     ? normalizeProjectContext(projectContext)
     : null;
 
-  return db.workspace.create({
-    data: {
-      name,
-      ...(normalizedProject
-        ? {
-            projectLabel: normalizedProject.label,
-            projectRootPath: normalizedProject.rootPath,
-          }
-        : {}),
-    },
-    select: {
-      id: true,
-      name: true,
-      projectLabel: true,
-      projectRootPath: true,
-      createdAt: true,
-    },
-  });
+  const doc = {
+    name,
+    userId: new ObjectId(userId),
+    projectLabel: normalizedProject?.label ?? null,
+    projectRootPath: normalizedProject?.rootPath ?? null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  const result = await workspaces().insertOne(doc);
+  return {
+    id: result.insertedId.toHexString(),
+    name: doc.name,
+    projectLabel: doc.projectLabel,
+    projectRootPath: doc.projectRootPath,
+    createdAt: doc.createdAt,
+  };
 }
 
-export async function listWorkspaces() {
-  return db.workspace.findMany({
-    orderBy: { updatedAt: 'desc' },
-  });
+export async function listWorkspaces(userId: string) {
+  const docs = await workspaces()
+    .find({ userId: new ObjectId(userId) })
+    .sort({ updatedAt: -1 })
+    .toArray();
+  return serializeMany(docs);
 }
 
-export async function getWorkspace(id: string) {
-  const workspace = await db.workspace.findUnique({
-    where: { id },
-    include: {
-      _count: {
-        select: { artifacts: true },
-      },
-    },
+export async function getWorkspace(id: string, userId: string) {
+  let oid: ObjectId;
+  try { oid = new ObjectId(id); } catch { return null; }
+
+  const workspace = await workspaces().findOne({
+    _id: oid,
+    userId: new ObjectId(userId),
   });
 
   if (!workspace) return null;
 
-  return {
-    ...workspace,
-    artifactsCount: workspace._count.artifacts,
-  };
+  const artifactsCount = await artifacts().countDocuments({
+    workspaceId: oid.toHexString(),
+  });
+
+  return { ...serialize(workspace), artifactsCount };
 }

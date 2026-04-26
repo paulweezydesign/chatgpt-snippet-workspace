@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
+import { UserMenu } from '@/components/user-menu';
 
 interface Snippet {
   id: string;
@@ -397,6 +398,7 @@ export default function SnippetsPage() {
           >
             ← Launcher
           </Link>
+          <UserMenu />
         </div>
       </div>
 

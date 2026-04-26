@@ -1,35 +1,37 @@
-import { db } from '@/lib/db';
+import { snapshots, ObjectId, serialize, serializeMany } from '@/lib/db';
 
 export async function createSnapshot(
   workspaceId: string,
   label: string,
   data: Record<string, unknown>,
 ) {
-  return db.snapshot.create({
-    data: {
-      workspaceId,
-      label,
-      data: JSON.stringify(data),
-    },
-  });
+  const doc = {
+    workspaceId,
+    label,
+    data: JSON.stringify(data),
+    createdAt: new Date(),
+  };
+  const result = await snapshots().insertOne(doc);
+  return { id: result.insertedId.toHexString(), ...doc };
 }
 
 export async function listSnapshots(workspaceId: string) {
-  return db.snapshot.findMany({
-    where: { workspaceId },
-    orderBy: { createdAt: 'desc' },
-  });
+  const docs = await snapshots()
+    .find({ workspaceId })
+    .sort({ createdAt: -1 })
+    .toArray();
+  return serializeMany(docs);
 }
 
 export async function getSnapshot(id: string) {
-  const snapshot = await db.snapshot.findUnique({
-    where: { id },
-  });
+  let oid: ObjectId;
+  try { oid = new ObjectId(id); } catch { return null; }
 
+  const snapshot = await snapshots().findOne({ _id: oid });
   if (!snapshot) return null;
 
   return {
-    ...snapshot,
-    data: JSON.parse(snapshot.data),
+    ...serialize(snapshot),
+    data: JSON.parse(snapshot.data as string),
   };
 }

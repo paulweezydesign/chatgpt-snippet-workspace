@@ -1,39 +1,44 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { db } from '@/lib/db';
+import { folders, artifacts, ObjectId, serialize, serializeMany } from '@/lib/db';
+import { getSession } from '@/lib/auth-server';
 
 export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ folderId: string }> },
 ) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { folderId } = await params;
-  const folder = await db.folder.findUnique({
-    where: { id: folderId },
-    include: {
-      children: {
-        orderBy: { name: 'asc' },
-        include: { _count: { select: { artifacts: true, children: true } } },
+  let oid: ObjectId;
+  try { oid = new ObjectId(folderId); } catch { return NextResponse.json({ error: 'Invalid ID' }, { status: 400 }); }
+
+  const folder = await folders().findOne({ _id: oid, userId: session.user.id });
+  if (!folder) return NextResponse.json({ error: 'Folder not found' }, { status: 404 });
+
+  const children = await folders().find({ parentId: folderId }).sort({ name: 1 }).toArray();
+  const childrenWithCounts = [];
+  for (const c of children) {
+    const cid = c._id.toHexString();
+    childrenWithCounts.push({
+      ...serialize(c),
+      _count: {
+        artifacts: await artifacts().countDocuments({ folderId: cid }),
+        children: await folders().countDocuments({ parentId: cid }),
       },
-      artifacts: {
-        where: { type: 'snippet' },
-        orderBy: { updatedAt: 'desc' },
-        select: {
-          id: true,
-          title: true,
-          language: true,
-          currentCode: true,
-          tags: true,
-          summary: true,
-          workspaceId: true,
-          createdAt: true,
-        },
-      },
-    },
-  });
-  if (!folder) {
-    return NextResponse.json({ error: 'Folder not found' }, { status: 404 });
+    });
   }
-  return NextResponse.json(folder);
+
+  const snippets = await artifacts()
+    .find({ folderId, type: 'snippet' })
+    .sort({ updatedAt: -1 })
+    .toArray();
+
+  return NextResponse.json({
+    ...serialize(folder),
+    children: childrenWithCounts,
+    artifacts: serializeMany(snippets),
+  });
 }
 
 const updateFolderSchema = z.object({
@@ -45,15 +50,21 @@ export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ folderId: string }> },
 ) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   try {
     const { folderId } = await params;
+    let oid: ObjectId;
+    try { oid = new ObjectId(folderId); } catch { return NextResponse.json({ error: 'Invalid ID' }, { status: 400 }); }
+
+    const existing = await folders().findOne({ _id: oid, userId: session.user.id });
+    if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+
     const body = await request.json();
     const validated = updateFolderSchema.parse(body);
-    const folder = await db.folder.update({
-      where: { id: folderId },
-      data: validated,
-    });
-    return NextResponse.json(folder);
+    await folders().updateOne({ _id: oid }, { $set: { ...validated, updatedAt: new Date() } });
+    const updated = await folders().findOne({ _id: oid });
+    return NextResponse.json(updated ? serialize(updated) : null);
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: error.issues }, { status: 400 });
@@ -66,12 +77,21 @@ export async function DELETE(
   _request: NextRequest,
   { params }: { params: Promise<{ folderId: string }> },
 ) {
+  const session = await getSession();
+  if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { folderId } = await params;
-  await db.artifact.updateMany({
-    where: { folderId },
-    data: { folderId: null },
-  });
-  await db.folder.deleteMany({ where: { parentId: folderId } });
-  await db.folder.delete({ where: { id: folderId } });
+  let oid: ObjectId;
+  try { oid = new ObjectId(folderId); } catch { return NextResponse.json({ error: 'Invalid ID' }, { status: 400 }); }
+
+  const existing = await folders().findOne({ _id: oid, userId: session.user.id });
+  if (!existing) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+
+  // Move artifacts to root
+  await artifacts().updateMany({ folderId }, { $set: { folderId: null } });
+  // Delete child folders
+  await folders().deleteMany({ parentId: folderId });
+  // Delete the folder
+  await folders().deleteOne({ _id: oid });
+
   return NextResponse.json({ ok: true });
 }

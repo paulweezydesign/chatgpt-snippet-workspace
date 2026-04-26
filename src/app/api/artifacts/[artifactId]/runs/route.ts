@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { listRuns, buildQueuedRun } from '@/lib/domain/runs';
+import { getSession } from '@/lib/auth-server';
 
 const queueRunSchema = z.object({
   artifactVersionId: z.string(),
